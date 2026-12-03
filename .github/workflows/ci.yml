@@ -77,10 +77,47 @@ jobs:
           test "$("$QT_ROOT_DIR/bin/qmake" -query QT_VERSION)" = "$BANCHO_QT_VERSION"
       - name: Check FreeRDP development libraries
         run: pkg-config --print-errors --exists 'freerdp3 >= 3.0' 'freerdp-client3 >= 3.0' 'winpr3 >= 3.0'
+      - name: Build KDE window effects for the AppImage
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          sudo apt-get install -y meson libwayland-dev plasma-wayland-protocols \
+            libx11-dev libxfixes-dev libxcb-keysyms1-dev libxcb-res0-dev libxcb-icccm4-dev
+          work="$RUNNER_TEMP/bancho-kde-sources"
+          prefix="$RUNNER_TEMP/bancho-kf6"
+          mkdir -p "$work"
+          cd "$work"
+          for component in extra-cmake-modules kwindowsystem; do
+            archive="$component-6.32.0.tar.xz"
+            curl --fail --location --retry 3 \
+              "https://download.kde.org/stable/frameworks/6.32/$archive" --output "$archive"
+          done
+          curl --fail --location --retry 3 \
+            "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.46/downloads/wayland-protocols-1.46.tar.xz" \
+            --output wayland-protocols-1.46.tar.xz
+          sha256sum --check <<'CHECKSUMS'
+          305f4e2b82eb073be6ac3e50ace85578b3c0c409be262ccc51d445449e3d9312  extra-cmake-modules-6.32.0.tar.xz
+          43a32eb940c740f5acc917ce24c4939ba08b9e08c26091dbb5577ad0ef74f3a0  kwindowsystem-6.32.0.tar.xz
+          fd0de056a895fa48bd1aa5f0b8dfeed454101b88bc7e1c61a953422eb71db167  wayland-protocols-1.46.tar.xz
+          CHECKSUMS
+          tar -xf extra-cmake-modules-6.32.0.tar.xz
+          tar -xf kwindowsystem-6.32.0.tar.xz
+          tar -xf wayland-protocols-1.46.tar.xz
+          meson setup wayland-build wayland-protocols-1.46 --prefix="$prefix" -Dtests=false
+          meson install -C wayland-build
+          cmake -S extra-cmake-modules-6.32.0 -B ecm-build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DBUILD_TESTING=OFF
+          cmake --build ecm-build --target install
+          export PKG_CONFIG_PATH="$prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          cmake -S kwindowsystem-6.32.0 -B kws-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$prefix" -DBUILD_TESTING=OFF -DKWINDOWSYSTEM_QML=OFF \
+            -DKDE_INSTALL_USE_QT_SYS_PATHS=OFF -DKDE_INSTALL_PLUGINDIR=plugins
+          cmake --build kws-build --parallel 2 --target install
       - name: Configure
         run: >-
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DBANCHO_ENABLE_VNC=ON
+          -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$RUNNER_TEMP/bancho-kf6" -DBANCHO_ENABLE_VNC=ON
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test
@@ -110,18 +147,31 @@ jobs:
             --output "$LDAI_RUNTIME_FILE"
 
           DESTDIR="$appdir" cmake --install build --prefix /usr
+          kf_prefix="$RUNNER_TEMP/bancho-kf6"
+          plugin_dir="$appdir/usr/plugins/kf6/kwindowsystem"
+          install -d "$plugin_dir" "$appdir/usr/share/licenses/kwindowsystem"
+          install -m 755 "$kf_prefix/plugins/kf6/kwindowsystem/"*.so "$plugin_dir/"
+          install -m 644 "$RUNNER_TEMP/bancho-kde-sources/kwindowsystem-6.32.0/LICENSES/"*.txt \
+            "$appdir/usr/share/licenses/kwindowsystem/"
+          export LD_LIBRARY_PATH="$kf_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           rsvg-convert -w 256 -h 256 "$appdir/usr/share/icons/hicolor/scalable/apps/banchoxterm.svg" \
             -o "$appdir/banchoxterm.png"
           export QMAKE="$QT_ROOT_DIR/bin/qmake"
           export EXTRA_PLATFORM_PLUGINS='libqwayland.so;libqoffscreen.so'
           export EXTRA_QT_MODULES=svg
           export LDAI_OUTPUT="$PWD/BanchoXterm-linux-$PACKAGE_ARCH.AppImage"
-          "$tools_dir/linuxdeploy-$ARCH.AppImage" --appdir "$appdir" --plugin qt --output appimage
+          "$tools_dir/linuxdeploy-$ARCH.AppImage" --appdir "$appdir" \
+            --deploy-deps-only "$plugin_dir" \
+            --custom-apprun packaging/linux/AppRun --plugin qt --output appimage
           test -x "$LDAI_OUTPUT"
 
           # Extract before timing startup so SquashFS decompression is not part of the check.
           smoke_dir="$(mktemp -d "$RUNNER_TEMP/appimage-smoke.XXXXXX")"
           (cd "$smoke_dir" && "$LDAI_OUTPUT" --appimage-extract)
+          test ! -L "$smoke_dir/squashfs-root/AppRun"
+          test -f "$smoke_dir/squashfs-root/usr/bin/color-schemes/DarkPastels.colorscheme"
+          test -f "$smoke_dir/squashfs-root/usr/plugins/kf6/kwindowsystem/KF6WindowSystemKWaylandPlugin.so"
+          test -f "$smoke_dir/squashfs-root/usr/lib/libKF6WindowSystem.so.6"
           unset QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH LD_LIBRARY_PATH
           status=0
           timeout --kill-after=2s 5s env APPDIR="$smoke_dir/squashfs-root" QT_QPA_PLATFORM=offscreen \

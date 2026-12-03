@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+# Qt uses the invocation path to locate the terminal's schemes and keymaps.
+# Keep argv[0] beside those assets inside usr/bin.
+appdir=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+exec "$appdir/usr/bin/banchoxterm" "$@"

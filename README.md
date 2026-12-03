@@ -258,9 +258,11 @@ opacity and blur changes apply to open terminal windows immediately. Terminal
 panes preserve these settings when switching layouts and redrawing their contents;
 the welcome screen remains opaque. The native window title bar is preserved.
 Linux transparency requires a compositing desktop.
-Linux blur requires the optional KF6WindowSystem development package at build
-time and compositor support at runtime. Settings are global and persist between
-launches. A value of 100% keeps the default opaque appearance.
+Linux blur requires compositor support at runtime. The AppImages bundle
+[KWindowSystem 6.32.0](https://download.kde.org/stable/frameworks/6.32/kwindowsystem-6.32.0.tar.xz)
+and its platform plugins. For other Linux builds, install the optional
+KF6WindowSystem development package at build time. Settings are global and
+persist between launches. A value of 100% keeps the default opaque appearance.
 
 Internal startup/RAM/CPU measurement instructions are in [benchmarks/README.md](benchmarks/README.md).
 Serial integration tests and CI verification requirements are in [tests/SERIAL.md](tests/SERIAL.md).
