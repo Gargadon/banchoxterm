@@ -822,6 +822,7 @@ void SshConnection::connectToHost(const QString& host, int port, const QString& 
         m_user = !linkedBastion && resolvedJumpUser.trimmed().isEmpty() ? targetUser : resolvedJumpUser.trimmed();
         m_keyPath = !linkedBastion && resolvedJumpKey.trimmed().isEmpty() ? targetKey : resolvedJumpKey.trimmed();
         if (!openSocket()) {
+            emit retryableConnectionFailure();
             return;
         }
         emit diagnosticMessage(QStringLiteral("SSH TCP connection to bastion established"));
@@ -839,6 +840,9 @@ void SshConnection::connectToHost(const QString& host, int port, const QString& 
         if (jumpRc != 0 || !verifyHostKey() || !authenticateSession(m_user, m_keyPath, jumpPassword, true)) {
             emit connectionFailed("SSH bastion connection failed");
             disconnectFromHost();
+            if (jumpRc != 0) {
+                emit retryableConnectionFailure();
+            }
             return;
         }
         m_jumpChannel = retryPtr([this, &targetHost, targetPort] {
@@ -859,6 +863,7 @@ void SshConnection::connectToHost(const QString& host, int port, const QString& 
         m_proxyTransport = true;
         m_session = nullptr;
     } else if (!openSocket()) {
+        emit retryableConnectionFailure();
         return;
     }
     emit diagnosticMessage(QStringLiteral("SSH TCP socket established"));
@@ -884,6 +889,7 @@ void SshConnection::connectToHost(const QString& host, int port, const QString& 
         libssh2_session_last_error(m_session, &errmsg, nullptr, 0);
         emit connectionFailed(QString("SSH handshake failed: %1 (%2)").arg(rc).arg((errmsg != nullptr) ? errmsg : "?"));
         disconnectFromHost();
+        emit retryableConnectionFailure();
         return;
     }
     emit diagnosticMessage(QStringLiteral("SSH handshake completed"));

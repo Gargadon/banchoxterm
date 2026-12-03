@@ -79,6 +79,7 @@ signals:
     void connectionSuccess();
     void connectionFailed(const QString& error);
     void passwordRequired(const QString& prompt);
+    void retryableConnectionFailure();
     void shellDataReceived(const QByteArray& data);
     void shellClosed();
     void directoryListed(const QString& path, const QList<SftpFile>& files);
@@ -206,7 +207,7 @@ private:
     QTimer* m_keepAliveTimer = nullptr;
     QSocketNotifier* m_readNotifier = nullptr;
     QSocketNotifier* m_writeNotifier = nullptr;
-    bool m_connected = false;
+    std::atomic_bool m_connected{false};
     bool m_transportFailed = false;
     QElapsedTimer m_connectionTimer;
 

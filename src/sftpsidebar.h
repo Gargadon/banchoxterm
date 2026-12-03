@@ -34,7 +34,7 @@ public:
         return m_connection;
     }
 
-    void startSession(const Session& session);
+    void startSession(const Session& session, bool connecting = true);
     void stopSession();
     void saveLayout();
     bool hasActiveTransfers() const {
@@ -57,7 +57,6 @@ private slots:
     void onOperationFinished(bool success, const QString& error);
     void onFileTransferred(const QString& localPath);
     void onTransferProgress(const QString& fileName, qint64 bytesDone, qint64 totalBytes);
-    void onPasswordRequired(const QString& prompt);
 
     void onParentDirClicked();
     void onRefreshClicked();
@@ -84,10 +83,6 @@ private slots:
 
 signals:
     void diagnosticMessage(const QString& message);
-    void requestConnect(const QString& host, int port, const QString& user, const QString& keyPath,
-                        const QString& password, const QList<TunnelConfig>& tunnels,
-                        const QString& jumpHost = QString(), int jumpPort = 22, const QString& jumpUser = QString(),
-                        const QString& jumpKeyPath = QString(), const QString& sessionId = QString());
     void requestFtpConnect(const QString& host, int port, const QString& user, const QString& password, bool tls,
                            int minimumTlsVersion, const QString& caFile, bool allowInvalidCertificates);
     void requestList(const QString& path);
@@ -113,6 +108,7 @@ private:
     bool startPendingDirectoryDownload();
     void setFtpClient(FtpClient* client);
     void detachFtp();
+    void resetBrowser();
     bool eventFilter(QObject* watched, QEvent* event) override;
 
     // Transfer queue (serialized, one transfer at a time)

@@ -172,6 +172,18 @@
 <context>
     <name>MainWindow</name>
     <message>
+        <source>Export panel groups</source>
+        <translation>Exportar grupos de pestañas</translation>
+    </message>
+    <message>
+        <source>Export groups…</source>
+        <translation>Exportar grupos…</translation>
+    </message>
+    <message>
+        <source>Create empty group</source>
+        <translation>Crear grupo vacío</translation>
+    </message>
+    <message>
         <source>Terminal bell: %1</source>
         <translation>Alerta de terminal: %1</translation>
     </message>
@@ -1653,6 +1665,30 @@ Do you want to continue?</source>
 </context>
 <context>
     <name>SessionDialog</name>
+    <message>
+        <source>SSH connection attempts:</source>
+        <translation>Intentos de conexión SSH:</translation>
+    </message>
+    <message>
+        <source>Maximum SSH connection attempts, including the first attempt.</source>
+        <translation>Número máximo de intentos de conexión SSH, incluido el primero.</translation>
+    </message>
+    <message>
+        <source>Group path:</source>
+        <translation>Ruta del grupo:</translation>
+    </message>
+    <message>
+        <source>New group</source>
+        <translation>Nuevo grupo</translation>
+    </message>
+    <message>
+        <source>Choose session group</source>
+        <translation>Elegir grupo de sesiones</translation>
+    </message>
+    <message>
+        <source>Choose group…</source>
+        <translation>Elegir grupo…</translation>
+    </message>
     <message><source>Manual bastion configuration</source><translation>Configuración manual del bastión</translation></message>
     <message><source>Use saved SSH session:</source><translation>Usar sesión SSH guardada:</translation></message>
     <message><source>Unavailable bastion session</source><translation>Sesión de bastión no disponible</translation></message>
@@ -3944,6 +3980,10 @@ Huella de clave %2:
 </context>
 <context>
     <name>TerminalTab</name>
+    <message>
+        <source>SSH Password Required</source>
+        <translation>Se requiere contraseña SSH</translation>
+    </message>
     <message>
         <source>Terminal bell</source>
         <translation>Alerta de terminal</translation>

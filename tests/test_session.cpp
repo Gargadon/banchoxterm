@@ -826,6 +826,42 @@ private slots:
         QCOMPARE(listings.last().first().toString(), QString("/remote"));
     }
 
+    void testSessionGroupPickerAndSshAttempts() {
+        QSettings settings;
+        const QVariant oldGroups = settings.value("sessions/groups");
+        settings.setValue("sessions/groups", QStringList{"Production/Databases"});
+        const auto restore = qScopeGuard([&] { settings.setValue("sessions/groups", oldGroups); });
+
+        Session session = Session::fromJson(QJsonObject{{"type", "ssh"}});
+        QCOMPARE(session.sshConnectionAttempts, 3);
+        session.sshConnectionAttempts = 2;
+        QCOMPARE(Session::fromJson(session.toJson()).sshConnectionAttempts, 2);
+
+        SessionDialog dialog(session);
+        auto* attempts = dialog.findChild<QSpinBox*>("sshConnectionAttempts");
+        auto* choose = dialog.findChild<QPushButton*>("chooseSessionGroup");
+        auto* group = dialog.findChild<QLineEdit*>("sessionGroupPath");
+        QVERIFY(attempts && choose && group);
+        QCOMPARE(attempts->value(), 2);
+        QTimer::singleShot(0, &dialog, [] {
+            auto* picker = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(picker);
+            auto close = qScopeGuard([&] { picker->reject(); });
+            auto* tree = picker->findChild<QTreeWidget*>("sessionGroupTree");
+            QVERIFY(tree);
+            const auto databases = tree->findItems("Databases", Qt::MatchExactly | Qt::MatchRecursive);
+            QCOMPARE(databases.size(), 1);
+            QCOMPARE(databases.first()->parent()->text(0), QString("Production"));
+            tree->setCurrentItem(databases.first());
+            picker->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            close.dismiss();
+        });
+        choose->click();
+        QCOMPARE(group->text(), QString("Production/Databases"));
+        attempts->setValue(4);
+        QCOMPARE(dialog.getSession().sshConnectionAttempts, 4);
+    }
+
     void testSessionDialogEscape() {
         for (int type = 0; type < 7; ++type) {
             for (int action = 0; action < 3; ++action) {
@@ -1381,6 +1417,40 @@ private slots:
         connection.connectToHost(target.host, target.port, target.user, target.keyPath, {}, {}, target.jumpHost,
                                  target.jumpPort, target.jumpUser, target.jumpKeyPath, target.id);
         QCOMPARE(failure.count(), 1); // Fail before any socket is opened; never connect directly.
+    }
+
+    void testSshAttemptLimitAndPassiveSftp() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QSignalSpy incoming(&server, &QTcpServer::newConnection);
+        MainWindow window;
+        Session session;
+        session.type = SessionType::SSH;
+        session.name = "Limited SSH connection";
+        session.host = "127.0.0.1";
+        session.port = server.serverPort();
+        session.user = "test";
+        session.sshConnectionAttempts = 2;
+        QVERIFY(QMetaObject::invokeMethod(&window, "onConnectSession", Q_ARG(Session, session)));
+        auto* sidebar = window.findChild<SftpSidebar*>();
+        QVERIFY(sidebar);
+        QTRY_COMPARE_WITH_TIMEOUT(incoming.count(), 1, 3000);
+        auto rejectHandshake = [&] {
+            auto* peer = server.nextPendingConnection();
+            if (!peer) {
+                return false;
+            }
+            peer->abort();
+            peer->deleteLater();
+            return true;
+        };
+        sidebar->startSession(session);
+        sidebar->startSession(session);
+        QVERIFY(rejectHandshake());
+        QTRY_COMPARE_WITH_TIMEOUT(incoming.count(), 2, 4500);
+        QVERIFY(rejectHandshake());
+        QTest::qWait(3300);
+        QCOMPARE(incoming.count(), 2);
     }
 
     void testClosingStalledSshTabDoesNotBlockGui() {
@@ -3442,9 +3512,14 @@ private slots:
             }
             auto* action = window.findChild<QAction*>("sensitiveMultiInputAction");
             QVERIFY(action);
-            QTimer::singleShot(0, &window, [&] {
-                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            action->trigger();
+            [&] {
+                auto* dialog = window.findChild<QDialog*>("sensitiveMultiInputDialog");
                 QVERIFY(dialog);
+                QVERIFY(dialog->isVisible());
+                QVERIFY(!dialog->isModal());
+                action->trigger();
+                QCOMPARE(window.findChildren<QDialog*>("sensitiveMultiInputDialog").size(), 1);
                 const auto close = qScopeGuard([&] { dialog->reject(); });
                 auto* value = dialog->findChild<QLineEdit*>("sensitiveInputValue");
                 auto* list = dialog->findChild<QListWidget*>("sensitiveInputList");
@@ -3473,8 +3548,7 @@ private slots:
                     cancel.dismiss();
                 });
                 dialog->findChild<QPushButton*>("sensitiveInputSendButton")->click();
-            });
-            action->trigger();
+            }();
             auto contents = [&] {
                 QFile file(outputPath);
                 return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -3488,9 +3562,12 @@ private slots:
             }
 
             // Entries survive reopening the dialog, but cancelling a send writes nothing.
-            QTimer::singleShot(0, &window, [&] {
-                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            action->trigger();
+            [&] {
+                auto* dialog = window.findChild<QDialog*>("sensitiveMultiInputDialog");
                 QVERIFY(dialog);
+                QVERIFY(dialog->isVisible());
+                QVERIFY(!dialog->isModal());
                 const auto close = qScopeGuard([&] { dialog->reject(); });
                 auto* list = dialog->findChild<QListWidget*>("sensitiveInputList");
                 QCOMPARE(list->count(), 1);
@@ -3502,8 +3579,7 @@ private slots:
                     targets->reject();
                 });
                 dialog->findChild<QPushButton*>("sensitiveInputSendButton")->click();
-            });
-            action->trigger();
+            }();
             QTest::qWait(150);
             QCOMPARE(contents(), QByteArray("x"));
             for (auto* tab : window.findChildren<TerminalTab*>()) {
@@ -3516,14 +3592,11 @@ private slots:
         }
         // A new application window does not recover any sensitive entries from settings.
         MainWindow freshWindow;
-        QTimer::singleShot(0, &freshWindow, [] {
-            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-            QVERIFY(dialog);
-            const auto close = qScopeGuard([&] { dialog->reject(); });
-            QCOMPARE(dialog->findChild<QListWidget*>("sensitiveInputList")->count(), 0);
-            QVERIFY(dialog->findChild<QLineEdit*>("sensitiveInputValue")->text().isEmpty());
-        });
         QVERIFY(QMetaObject::invokeMethod(&freshWindow, "onSensitiveMultiInput", Qt::DirectConnection));
+        auto* dialog = freshWindow.findChild<QDialog*>("sensitiveMultiInputDialog");
+        QVERIFY(dialog);
+        QCOMPARE(dialog->findChild<QListWidget*>("sensitiveInputList")->count(), 0);
+        QVERIFY(dialog->findChild<QLineEdit*>("sensitiveInputValue")->text().isEmpty());
 #endif
     }
 
@@ -4034,6 +4107,33 @@ private slots:
             MainWindow window;
             window.resize(1500, 950);
             window.show();
+            auto* groups = window.findChild<QTabBar*>("panelGroupTabBar");
+            QVERIFY(groups);
+            auto createEmptyGroup = [&](const QString& name) {
+                QTimer::singleShot(0, &window, [name] {
+                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    QVERIFY(dialog);
+                    auto cancel = qScopeGuard([&] { dialog->reject(); });
+                    auto* create = dialog->findChild<QPushButton*>("createEmptyPanelGroup");
+                    QVERIFY(create);
+                    QVERIFY(!create->isEnabled());
+                    dialog->findChild<QLineEdit*>("newPanelGroupName")->setText(name);
+                    QVERIFY(create->isEnabled());
+                    create->click();
+                    QCOMPARE(dialog->result(), int(QDialog::Accepted));
+                    cancel.dismiss();
+                });
+                window.findChild<QAction*>("newPanelGroup")->trigger();
+            };
+            createEmptyGroup("Scratch");
+            QCOMPARE(groups->count(), 2);
+            QCOMPARE(groups->currentIndex(), 1);
+            QCOMPARE(groups->tabText(1), QString("Scratch"));
+            QVERIFY(window.findChildren<TerminalTab*>().isEmpty());
+            QVERIFY(QMetaObject::invokeMethod(&window, "closePanelGroup", Q_ARG(int, 1)));
+            QCOMPARE(groups->count(), 1);
+            QVERIFY(!settings.contains("panels/groups"));
+
             Session profile;
             profile.type = SessionType::Local;
             profile.group = "Saved-session folder";
@@ -4052,6 +4152,49 @@ private slots:
             for (auto* tab : original) {
                 tracked.append(tab);
             }
+            createEmptyGroup("Manual");
+            QCOMPARE(groups->currentIndex(), 1);
+            QCOMPARE(window.findChildren<TerminalTab*>().size(), original.size());
+            for (auto* tab : original) {
+                QVERIFY(!tab->isVisible());
+            }
+            profile.name = "Manually added";
+            QVERIFY(QMetaObject::invokeMethod(&window, "onConnectSession", Q_ARG(Session, profile)));
+            QVERIFY(QMetaObject::invokeMethod(&window, "saveActivePanelGroup"));
+            const auto manual = QJsonDocument::fromJson(settings.value("panels/groups").toByteArray()).object();
+            QCOMPARE(manual.value("Manual").toObject().value("tabs").toArray().size(), 1);
+            QTemporaryDir exportDir;
+            QVERIFY(exportDir.isValid());
+            const QString exportPath = exportDir.filePath("groups.json");
+            QTimer::singleShot(0, &window, [&] {
+                auto* manager = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(manager);
+                const auto close = qScopeGuard([&] { manager->reject(); });
+                auto* exportGroups = manager->findChild<QPushButton*>("exportPanelGroups");
+                QVERIFY(exportGroups);
+                QVERIFY(exportGroups->isEnabled());
+                QTimer::singleShot(0, manager, [&] {
+                    auto* picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                    QVERIFY(picker);
+                    picker->selectFile(exportPath);
+                    QMetaObject::invokeMethod(picker, "accept");
+                });
+                exportGroups->click();
+            });
+            QVERIFY(QMetaObject::invokeMethod(&window, "managePanelGroups"));
+            QFile exported(exportPath);
+            QVERIFY(exported.open(QIODevice::ReadOnly));
+            const auto bundle = QJsonDocument::fromJson(exported.readAll()).object();
+            QCOMPARE(bundle.value("version").toInt(), 1);
+            QCOMPARE(bundle.value("panelGroups").toObject(), manual);
+            QTimer::singleShot(0, &window, [] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    box->done(QMessageBox::Yes);
+                }
+            });
+            QVERIFY(QMetaObject::invokeMethod(&window, "closePanelGroup", Q_ARG(int, 1)));
+            QCOMPARE(groups->count(), 1);
+
             QVERIFY(QMetaObject::invokeMethod(&window, "toggleGridView"));
             QTimer::singleShot(0, &window, [&] {
                 auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -4065,8 +4208,6 @@ private slots:
             });
             window.findChild<QAction*>("newPanelGroup")->trigger();
             QCoreApplication::processEvents();
-            auto* groups = window.findChild<QTabBar*>("panelGroupTabBar");
-            QVERIFY(groups);
             QCOMPARE(groups->count(), 2);
             QCOMPARE(groups->currentIndex(), 1);
             QCOMPARE(groups->tabText(1), QString("Databases"));
@@ -4074,6 +4215,20 @@ private slots:
             QCOMPARE(window.findChildren<TerminalTab*>().size(), 3);
             QVERIFY(original[0]->isVisible() && original[1]->isVisible());
             QVERIFY(!original[2]->isVisible());
+            auto* firstPane = qobject_cast<QTabWidget*>(original[0]->parentWidget()->parentWidget());
+            auto* secondPane = qobject_cast<QTabWidget*>(original[1]->parentWidget()->parentWidget());
+            QVERIFY(firstPane && secondPane && firstPane != secondPane);
+            auto* firstOutline = firstPane->findChild<QWidget*>("activePaneOutline");
+            auto* secondOutline = secondPane->findChild<QWidget*>("activePaneOutline");
+            QVERIFY(firstOutline && secondOutline);
+            QTest::mouseClick(firstPane->tabBar(), Qt::LeftButton, Qt::NoModifier,
+                              firstPane->tabBar()->tabRect(0).center());
+            QVERIFY(firstOutline->isVisible());
+            QVERIFY(!secondOutline->isVisible());
+            QFocusEvent focus(QEvent::FocusIn, Qt::TabFocusReason);
+            QApplication::sendEvent(original[1], &focus);
+            QVERIFY(secondOutline->isVisible());
+            QVERIFY(!firstOutline->isVisible());
             for (auto* tab : original) {
                 QCOMPARE(tab->session().group, profile.group);
             }
@@ -4595,14 +4750,40 @@ private slots:
             return hit == local || (hit && local->isAncestorOf(hit));
         };
         QVERIFY(verifyHitTarget());
-        // Rebuilding an empty layout must not put its splitter over the welcome actions.
+        auto* split = window.findChild<QAction*>("splitPaneVertically");
+        QVERIFY(split && !split->isEnabled());
+        auto paneCount = [&] {
+            return window.findChild<QSplitter*>("terminalPaneRoot")->findChildren<QTabWidget*>("terminalTabs").size();
+        };
+        QCOMPARE(paneCount(), 1);
         QVERIFY(QMetaObject::invokeMethod(&window, "toggleGridView"));
+        QVERIFY(QMetaObject::invokeMethod(&window, "splitPaneHorizontally"));
+        QCOMPARE(paneCount(), 1);
         QCoreApplication::processEvents();
         QVERIFY(verifyHitTarget());
         QTest::mouseClick(window.windowHandle(), Qt::LeftButton, Qt::NoModifier,
                           local->mapTo(&window, local->rect().center()));
         QTRY_VERIFY(!welcome->isVisible());
         QCOMPARE(window.findChildren<TerminalTab*>().size(), 1);
+        QVERIFY(split->isEnabled());
+        split->trigger();
+        QCOMPARE(paneCount(), 2);
+        auto* tab = window.findChild<TerminalTab*>();
+        auto* pane = qobject_cast<QTabWidget*>(tab->parentWidget()->parentWidget());
+        QVERIFY(pane);
+        QTimer::singleShot(0, &window, [] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                box->done(QMessageBox::Yes);
+            }
+        });
+        QVERIFY(QMetaObject::invokeMethod(&window, "onTabCloseRequested", Q_ARG(QTabWidget*, pane),
+                                          Q_ARG(int, pane->indexOf(tab))));
+        QTRY_VERIFY(welcome->isVisible());
+        QCOMPARE(paneCount(), 1);
+        QVERIFY(!split->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(&window, "onNewLocalTerminal"));
+        QTRY_VERIFY(!welcome->isVisible());
+        QCOMPARE(paneCount(), 1);
     }
 
     void testWelcomeViewAllSessions() {

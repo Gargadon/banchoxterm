@@ -56,6 +56,7 @@ public:
     SshConnection* connection() const {
         return m_connection;
     }
+    void startSshConnection();
     void updateFontFromSettings();
     void syncTerminalSize();
     void receiveSynchronizedKey(QKeyEvent* event, bool fromPaste);
@@ -120,6 +121,7 @@ private:
     void finishSerialSession(const QString& message);
     void setupWindowsConPty(const QString& program, const QStringList& args);
     void applySshOptions();
+    void attemptSshConnection(const QString& password);
     void setupWindowsRdpActiveX();
     void setupEmbeddedVnc();
     void setupEmbeddedRdp();
@@ -163,6 +165,8 @@ private:
     QThread* m_connectionThread = nullptr;
     QFile* m_logFile = nullptr;
     QTimer* m_reconnectTimer = nullptr;
+    int m_sshAttempts = 0;
+    bool m_sshAttemptPending = false;
     QAxWidget* m_rdpWidget = nullptr;
     QTimer* m_rdpPollTimer = nullptr;
     bool m_rdpWasConnected = false;

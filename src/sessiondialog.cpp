@@ -1,3 +1,4 @@
+#include <functional>
 #include <QJsonDocument>
 #include <QSettings>
 #include "sessiontags.h"
@@ -24,6 +25,8 @@
 #include <QHeaderView>
 #include <QTabWidget>
 #include <QDialogButtonBox>
+#include <QInputDialog>
+#include <QTreeWidget>
 #include <QGroupBox>
 #include <QSerialPortInfo>
 #include <QMessageBox>
@@ -184,7 +187,12 @@ void SessionDialog::setupUi() {
     m_groupEdit = new QLineEdit(this);
     m_groupEdit->setPlaceholderText(tr("Optional (e.g. Production/Databases)"));
     groupLayout->addWidget(groupLabel);
+    m_groupEdit->setObjectName("sessionGroupPath");
     groupLayout->addWidget(m_groupEdit);
+    auto* chooseGroup = new QPushButton(tr("Choose group…"), this);
+    chooseGroup->setObjectName("chooseSessionGroup");
+    groupLayout->addWidget(chooseGroup);
+    connect(chooseGroup, &QPushButton::clicked, this, &SessionDialog::chooseSessionGroup);
     identityLayout->addLayout(groupLayout);
     m_saveSessionCheck = new QCheckBox(tr("Save this session"), this);
     m_saveSessionCheck->setObjectName("saveSessionCheck");
@@ -451,6 +459,13 @@ void SessionDialog::setupUi() {
     auto* advancedForm = new QFormLayout();
     advancedLayout->addLayout(advancedForm);
     advancedForm->setSpacing(10);
+
+    m_sshAttemptsSpin = new QSpinBox(advancedTab);
+    m_sshAttemptsSpin->setObjectName("sshConnectionAttempts");
+    m_sshAttemptsSpin->setRange(1, Session::MaxSshConnectionAttempts);
+    m_sshAttemptsSpin->setValue(Session::DefaultSshConnectionAttempts);
+    m_sshAttemptsSpin->setToolTip(tr("Maximum SSH connection attempts, including the first attempt."));
+    advancedForm->addRow(tr("SSH connection attempts:"), m_sshAttemptsSpin);
 
     m_keepAliveSpin = new QSpinBox(advancedTab);
     m_keepAliveSpin->setRange(0, 3600);
@@ -903,6 +918,7 @@ void SessionDialog::loadSession(const Session& session) {
         }
         if (m_autoReconnectCheck != nullptr) {
             m_autoReconnectCheck->setChecked(session.autoReconnect);
+            m_sshAttemptsSpin->setValue(session.sshConnectionAttempts);
         }
 
         m_tunnels = session.tunnels;
@@ -1106,6 +1122,7 @@ Session SessionDialog::getSession() const {
         s.jumpSessionId = m_jumpSessionCombo->currentData().toString();
         s.x11Forwarding = (m_x11ForwardCheck != nullptr) ? m_x11ForwardCheck->isChecked() : false;
         s.autoReconnect = (m_autoReconnectCheck != nullptr) ? m_autoReconnectCheck->isChecked() : false;
+        s.sshConnectionAttempts = m_sshAttemptsSpin->value();
         s.tunnels = m_tunnels;
         break;
     case 1:
@@ -1291,4 +1308,78 @@ void SessionDialog::accept() {
         SessionManager::saveSessions(sessions);
     }
     QDialog::accept();
+}
+
+void SessionDialog::chooseSessionGroup() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Choose session group"));
+    dialog.resize(440, 360);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* tree = new QTreeWidget(&dialog);
+    tree->setObjectName("sessionGroupTree");
+    tree->setHeaderHidden(true);
+    layout->addWidget(tree);
+
+    QMap<QString, QTreeWidgetItem*> items;
+    std::function<QTreeWidgetItem*(const QString&)> addGroup = [&](const QString& path) -> QTreeWidgetItem* {
+        if (path.isEmpty()) {
+            return nullptr;
+        }
+        if (auto* item = items.value(path)) {
+            return item;
+        }
+        const int slash = path.lastIndexOf('/');
+        auto* parent = slash >= 0 ? addGroup(path.left(slash)) : nullptr;
+        auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree);
+        item->setText(0, path.mid(slash + 1));
+        item->setIcon(0, QIcon(":/icons/folder.svg"));
+        item->setData(0, Qt::UserRole, path);
+        items.insert(path, item);
+        return item;
+    };
+
+    for (const auto& group : QSettings().value("sessions/groups").toStringList()) {
+        addGroup(group);
+    }
+    for (const auto& session : SessionManager::loadSessions()) {
+        addGroup(session.group);
+    }
+    tree->sortItems(0, Qt::AscendingOrder);
+    tree->expandAll();
+    tree->setCurrentItem(items.value(m_groupEdit->text().trimmed()));
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto* choose = buttons->button(QDialogButtonBox::Ok);
+    auto* add = buttons->addButton(tr("New group"), QDialogButtonBox::ActionRole);
+    layout->addWidget(buttons);
+    choose->setEnabled(tree->currentItem() != nullptr);
+    connect(tree, &QTreeWidget::currentItemChanged, &dialog,
+            [choose](QTreeWidgetItem* item) { choose->setEnabled(item != nullptr); });
+    connect(tree, &QTreeWidget::itemDoubleClicked, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(add, &QPushButton::clicked, &dialog, [&] {
+        bool accepted = false;
+        const auto* selected = tree->currentItem();
+        const QString prefix = selected ? selected->data(0, Qt::UserRole).toString() + '/' : QString();
+        const QString path =
+            QInputDialog::getText(&dialog, tr("New group"), tr("Group path:"), QLineEdit::Normal, prefix, &accepted)
+                .trimmed();
+        if (!accepted) {
+            return;
+        }
+        QStringList parts;
+        for (const auto& part : path.split('/', Qt::SkipEmptyParts)) {
+            if (!part.trimmed().isEmpty()) {
+                parts.append(part.trimmed());
+            }
+        }
+        if (auto* item = addGroup(parts.join('/'))) {
+            tree->expandAll();
+            tree->setCurrentItem(item);
+        }
+    });
+    if (dialog.exec() == QDialog::Accepted && tree->currentItem()) {
+        m_groupEdit->setText(tree->currentItem()->data(0, Qt::UserRole).toString());
+    }
 }

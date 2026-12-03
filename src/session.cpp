@@ -142,6 +142,9 @@ QJsonObject Session::toJson() const {
     json["jumpSessionId"] = jumpSessionId;
     json["x11Forwarding"] = x11Forwarding;
     json["autoReconnect"] = autoReconnect;
+    if (type == SessionType::SSH) {
+        json["sshConnectionAttempts"] = sshConnectionAttempts;
+    }
     json["readOnly"] = readOnly;
     json["shellPath"] = shellPath;
     json["serialPort"] = serialPort;
@@ -209,6 +212,8 @@ Session Session::fromJson(const QJsonObject& json) {
     s.jumpSessionId = json["jumpSessionId"].toString();
     s.x11Forwarding = json["x11Forwarding"].toBool(false);
     s.autoReconnect = json["autoReconnect"].toBool(false);
+    s.sshConnectionAttempts =
+        qBound(1, json["sshConnectionAttempts"].toInt(DefaultSshConnectionAttempts), MaxSshConnectionAttempts);
     s.readOnly = json["readOnly"].toBool(false);
     s.shellPath = json["shellPath"].toString();
     s.serialPort = json["serialPort"].toString();

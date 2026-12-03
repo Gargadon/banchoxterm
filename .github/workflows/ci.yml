@@ -6,6 +6,7 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 # Required by softprops/action-gh-release to create/update the GitHub release
 # and upload the generated installers and portable archives.
@@ -29,7 +30,21 @@ jobs:
             | xargs -0 clang-format --dry-run --Werror
 
   build-linux:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            appimage_arch: x86_64
+            qt_host: linux
+            qt_arch: linux_gcc_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            appimage_arch: aarch64
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Update QTermWidget to latest remote branch
@@ -42,7 +57,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build \
             libssl-dev zlib1g-dev libsecret-tools openssh-server openssh-client \
-            pkg-config freerdp3-dev libwinpr3-dev
+            pkg-config freerdp3-dev libwinpr3-dev librsvg2-bin
       - name: Select hosted Python
         uses: actions/setup-python@v5
         with:
@@ -51,7 +66,8 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.BANCHO_QT_VERSION }}
-          arch: 'linux_gcc_64'
+          host: ${{ matrix.qt_host }}
+          arch: ${{ matrix.qt_arch }}
           setup-python: false
           modules: 'qtserialport'
           cache: true
@@ -69,6 +85,60 @@ jobs:
         run: cmake --build build --parallel 2
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Build and check AppImage
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          ARCH: ${{ matrix.appimage_arch }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: '1'
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          tools_dir="$(mktemp -d "$RUNNER_TEMP/appimage-tools.XXXXXX")"
+          appdir="$RUNNER_TEMP/BanchoXterm.AppDir"
+          for tool in linuxdeploy linuxdeploy-plugin-qt; do
+            asset="$tool-$ARCH.AppImage"
+            curl --fail --location --retry 3 \
+              "https://github.com/linuxdeploy/$tool/releases/download/continuous/$asset" \
+              --output "$tools_dir/$asset"
+            chmod +x "$tools_dir/$asset"
+          done
+          export LDAI_RUNTIME_FILE="$tools_dir/runtime-$ARCH"
+          curl --fail --location --retry 3 \
+            "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$ARCH" \
+            --output "$LDAI_RUNTIME_FILE"
+
+          DESTDIR="$appdir" cmake --install build --prefix /usr
+          rsvg-convert -w 256 -h 256 "$appdir/usr/share/icons/hicolor/scalable/apps/banchoxterm.svg" \
+            -o "$appdir/banchoxterm.png"
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          export EXTRA_PLATFORM_PLUGINS='libqwayland.so;libqoffscreen.so'
+          export EXTRA_QT_MODULES=svg
+          export LDAI_OUTPUT="$PWD/BanchoXterm-linux-$PACKAGE_ARCH.AppImage"
+          "$tools_dir/linuxdeploy-$ARCH.AppImage" --appdir "$appdir" --plugin qt --output appimage
+          test -x "$LDAI_OUTPUT"
+
+          # Extract before timing startup so SquashFS decompression is not part of the check.
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/appimage-smoke.XXXXXX")"
+          (cd "$smoke_dir" && "$LDAI_OUTPUT" --appimage-extract)
+          unset QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH LD_LIBRARY_PATH
+          status=0
+          timeout --kill-after=2s 5s env APPDIR="$smoke_dir/squashfs-root" QT_QPA_PLATFORM=offscreen \
+            LD_DEBUG=libs XDG_CONFIG_HOME="$smoke_dir/config" XDG_DATA_HOME="$smoke_dir/data" \
+            "$smoke_dir/squashfs-root/AppRun" >"$smoke_dir/startup.log" 2>&1 || status=$?
+          if [ "$status" -ne 124 ] ||
+             ! grep -Fq "calling init: $smoke_dir/squashfs-root/usr/plugins/platforms/libqoffscreen.so" "$smoke_dir/startup.log"; then
+            tail -100 "$smoke_dir/startup.log"
+            exit 1
+          fi
+      - name: Upload AppImage
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: banchoxterm-linux-${{ matrix.arch }}-appimage
+          path: BanchoXterm-linux-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
 
   build-windows:
     # Windows binaries, installers and portable archives are release-only.
@@ -341,6 +411,8 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: |
+            artifacts/BanchoXterm-linux-amd64.AppImage
+            artifacts/BanchoXterm-linux-aarch64.AppImage
             artifacts/BanchoXterm-Setup-x64.exe
             artifacts/BanchoXterm-Setup-arm64.exe
             artifacts/BanchoXterm-windows-x64.zip

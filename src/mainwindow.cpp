@@ -49,6 +49,7 @@
 #include <QMouseEvent>
 #include <QMessageBox>
 #include <QFileDialog>
+#include <QSaveFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -377,7 +378,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         const int savedPane = settings.value("window/activePane", 0).toInt();
         const QList<QTabWidget*> panes = visiblePanes();
         if (savedPane >= 0 && savedPane < panes.size()) {
-            m_activePane = panes[savedPane];
+            setActivePane(panes[savedPane]);
         }
         restoreOpenTabs(settings);
     }
@@ -445,6 +446,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     settings.setValue("window/ribbonPinned", m_ribbonPinned);
     saveOpenTabs(settings);
     savePanelWorkspaces(settings);
+    if (m_sensitiveInputDialog) {
+        m_sensitiveInputDialog->close();
+    }
     QMainWindow::closeEvent(event);
 }
 
@@ -652,7 +656,9 @@ void MainWindow::setupUi() {
         return action;
     };
     addRibbonAction(panelsPage.second, splitAction);
-    panelAction("splitPaneVertically", tr("Split top/bottom"), ":/icons/grid.svg", &MainWindow::splitPaneVertically);
+    m_splitActions = {splitAction, gridAction,
+                      panelAction("splitPaneVertically", tr("Split top/bottom"), ":/icons/grid.svg",
+                                  &MainWindow::splitPaneVertically)};
     auto* layoutMenu = new QMenu(this);
     layoutMenu->addAction(gridAction);
     auto layoutAction = [&](const QString& name, const QString& title, const char* icon, auto slot) {
@@ -1115,7 +1121,7 @@ void MainWindow::setupUi() {
     m_tabWidget2->hide();
     m_tabWidget3->hide();
     m_tabWidget4->hide();
-    m_activePane = m_tabWidget;
+    setActivePane(m_tabWidget);
     m_mainSplitter->addWidget(m_tabSplitter);
     updateWelcomeScreen();
 
@@ -1365,11 +1371,6 @@ void MainWindow::onConnectSession(const Session& session) {
                                   Q_ARG(QString, session.language));
         QMetaObject::invokeMethod(tab->connection(), "setInitialSize", Qt::QueuedConnection,
                                   Q_ARG(int, session.initialRows), Q_ARG(int, session.initialColumns));
-        prepareSftpSidebar(tab->connection());
-        m_sftpSidebar->setConnection(tab->connection());
-        m_sftpSidebar->startSession(session);
-        m_sftpTabBtn->setEnabled(true);
-        switchSidebarTab(1); // Switch sidebar to SFTP files
 
         // Keep the SFTP browser in sync with the terminal's working directory
         connect(tab, &TerminalTab::remoteDirChanged, this, [this, tab](const QString& path) {
@@ -1402,6 +1403,9 @@ void MainWindow::onConnectSession(const Session& session) {
     pane->setTabToolTip(index, endpoint.isEmpty() ? session.name : endpoint);
 
     pane->setCurrentIndex(index);
+    if (tab->isSsh()) {
+        switchSidebarTab(1);
+    }
     updateWelcomeScreen();
     updateSessionContext();
 
@@ -1473,6 +1477,7 @@ void MainWindow::onConnectSession(const Session& session) {
             updateSessionContext();
         }
     });
+    tab->startSshConnection();
 }
 
 void MainWindow::updateSessionContext() {
@@ -1558,7 +1563,7 @@ void MainWindow::onCurrentTabChanged(QTabWidget* pane, int index) {
     if (!m_panes.contains(pane)) {
         return;
     }
-    m_activePane = pane;
+    setActivePane(pane);
     m_remoteMonitorWidget->hide();
     updateSessionContext();
 
@@ -1586,7 +1591,7 @@ void MainWindow::onCurrentTabChanged(QTabWidget* pane, int index) {
     if ((tab != nullptr) && tab->isSsh()) {
         prepareSftpSidebar(tab->connection());
         m_sftpSidebar->setConnection(tab->connection());
-        m_sftpSidebar->startSession(tab->getSession());
+        m_sftpSidebar->startSession(tab->getSession(), tab->isSessionActive());
         m_sftpTabBtn->setEnabled(true);
     } else {
         prepareSftpSidebar(nullptr);
@@ -1599,16 +1604,37 @@ void MainWindow::onCurrentTabChanged(QTabWidget* pane, int index) {
     }
 }
 
+bool MainWindow::hasDockedSessions() const {
+    for (auto* pane : visiblePanes()) {
+        if (pane->count() > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void MainWindow::updateWelcomeScreen() {
     if (m_welcomeWidget == nullptr) {
         return;
     }
 
-    bool hasSession = false;
-    for (QTabWidget* pane : visiblePanes()) {
-        if (pane->count() > 0) {
-            hasSession = true;
-            break;
+    const bool hasSession = hasDockedSessions();
+    for (auto* action : m_splitActions) {
+        action->setEnabled(hasSession);
+    }
+    if (!hasSession && visiblePanes().size() > 1) {
+        bool hasDetachedSession = false;
+        if (m_currentPanelGroup >= 0) {
+            const QString groupId = m_panelGroups[m_currentPanelGroup].id;
+            for (auto* tab : m_detachedTabs.keys()) {
+                if (tab->property("panelGroupId").toString() == groupId) {
+                    hasDetachedSession = true;
+                    break;
+                }
+            }
+        }
+        if (!hasDetachedSession) {
+            setPaneLayout(0);
         }
     }
     // Only one surface may receive input. Recreated splitter trees are stacked
@@ -2134,49 +2160,59 @@ bool MainWindow::broadcastInput(const QString& text, bool sensitive) {
 }
 
 void MainWindow::onSensitiveMultiInput() {
-    QDialog dialog(this);
-    dialog.setObjectName("sensitiveMultiInputDialog");
-    dialog.setWindowTitle(tr("Sensitive Multi-Input"));
-    dialog.resize(600, 420);
-    auto* layout = new QVBoxLayout(&dialog);
+    if (m_sensitiveInputDialog) {
+        m_sensitiveInputDialog->showNormal();
+        m_sensitiveInputDialog->raise();
+        m_sensitiveInputDialog->activateWindow();
+        return;
+    }
+    auto* dialog = new QDialog(this);
+    dialog->setWindowFlag(Qt::WindowMinimizeButtonHint);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    m_sensitiveInputDialog = dialog;
+    connect(dialog, &QDialog::finished, this, [this] { m_sensitiveInputDialog.clear(); });
+    dialog->setObjectName("sensitiveMultiInputDialog");
+    dialog->setWindowTitle(tr("Sensitive Multi-Input"));
+    dialog->resize(600, 420);
+    auto* layout = new QVBoxLayout(dialog);
     auto* help = new QLabel(tr("Entries are kept only until BanchoXterm closes and are excluded from input histories. "
                                "Remote shell history and server-side logging remain under the server's control."),
-                            &dialog);
+                            dialog);
     help->setWordWrap(true);
     layout->addWidget(help);
-    auto* list = new QListWidget(&dialog);
+    auto* list = new QListWidget(dialog);
     list->setObjectName("sensitiveInputList");
     list->addItems(m_sensitiveInputNames);
     layout->addWidget(list);
-    auto* name = new QLineEdit(&dialog);
+    auto* name = new QLineEdit(dialog);
     name->setObjectName("sensitiveInputName");
     name->setPlaceholderText(tr("Entry name"));
     layout->addWidget(name);
-    auto* value = new QLineEdit(&dialog);
+    auto* value = new QLineEdit(dialog);
     value->setObjectName("sensitiveInputValue");
     value->setEchoMode(QLineEdit::Password);
     value->setInputMethodHints(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
     value->setPlaceholderText(tr("Sensitive value"));
     layout->addWidget(value);
     auto* row = new QHBoxLayout();
-    auto* add = new QPushButton(tr("Add / Update"), &dialog);
+    auto* add = new QPushButton(tr("Add / Update"), dialog);
     add->setObjectName("sensitiveInputAddButton");
-    auto* remove = new QPushButton(tr("Delete"), &dialog);
+    auto* remove = new QPushButton(tr("Delete"), dialog);
     remove->setObjectName("sensitiveInputDeleteButton");
-    auto* send = new QPushButton(tr("Send"), &dialog);
+    auto* send = new QPushButton(tr("Send"), dialog);
     send->setObjectName("sensitiveInputSendButton");
     row->addWidget(add);
     row->addWidget(remove);
     row->addWidget(send);
     layout->addLayout(row);
-    auto* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto* close = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     layout->addWidget(close);
-    connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(list, &QListWidget::currentRowChanged, &dialog, [this, name, value](int index) {
+    connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    connect(list, &QListWidget::currentRowChanged, dialog, [this, name, value](int index) {
         name->setText(index >= 0 ? m_sensitiveInputNames.value(index) : QString());
         value->setText(index >= 0 ? m_sensitiveInputValues.value(index) : QString());
     });
-    connect(add, &QPushButton::clicked, &dialog, [this, list, name, value] {
+    connect(add, &QPushButton::clicked, dialog, [this, list, name, value] {
         const QString label = name->text().trimmed();
         if (label.isEmpty() || value->text().isEmpty()) {
             return;
@@ -2193,7 +2229,7 @@ void MainWindow::onSensitiveMultiInput() {
         list->addItems(m_sensitiveInputNames);
         list->setCurrentRow(index);
     });
-    connect(remove, &QPushButton::clicked, &dialog, [this, list] {
+    connect(remove, &QPushButton::clicked, dialog, [this, list] {
         const int index = list->currentRow();
         if (index < 0) {
             return;
@@ -2203,13 +2239,14 @@ void MainWindow::onSensitiveMultiInput() {
         list->clear();
         list->addItems(m_sensitiveInputNames);
     });
-    connect(send, &QPushButton::clicked, &dialog, [this, list] {
+    connect(send, &QPushButton::clicked, dialog, [this, list] {
         const int index = list->currentRow();
         if (index >= 0) {
-            broadcastInput(m_sensitiveInputValues.at(index), true);
+            const QString text = m_sensitiveInputValues.at(index);
+            broadcastInput(text, true);
         }
     });
-    dialog.exec();
+    dialog->show();
 }
 
 void MainWindow::onReconnectRequested(const Session& session) {
@@ -2219,7 +2256,7 @@ void MainWindow::onReconnectRequested(const Session& session) {
         for (auto* pane : allOpenPanes()) {
             if (pane->indexOf(reconnecting) >= 0) {
                 activatePanelGroup(panelGroupForPane(pane), false);
-                m_activePane = pane;
+                setActivePane(pane);
                 break;
             }
         }
@@ -2623,6 +2660,9 @@ void MainWindow::lockApplication() {
         return;
     }
 
+    if (m_sensitiveInputDialog) {
+        m_sensitiveInputDialog->close();
+    }
     masterPassword.lock();
 
     QDialog dialog(this);
@@ -2702,6 +2742,15 @@ QTabWidget* MainWindow::activePane() const {
     return visiblePanes().isEmpty() ? m_tabWidget : visiblePanes().first();
 }
 
+void MainWindow::setActivePane(QTabWidget* pane) {
+    m_activePane = pane;
+    const auto visible = visiblePanes();
+    auto* highlighted = visible.size() > 1 ? (visible.contains(pane) ? pane : visible.first()) : nullptr;
+    for (auto* candidate : m_panes) {
+        static_cast<TerminalPane*>(candidate)->setActiveOutline(candidate == highlighted);
+    }
+}
+
 QTabWidget* MainWindow::otherPane(QTabWidget* pane) const {
     const QList<QTabWidget*> panes = visiblePanes();
     if (panes.size() < 2) {
@@ -2768,10 +2817,10 @@ void MainWindow::setPaneLayout(int mode, bool moveCurrentTab) {
             m_tabWidget->removeTab(index);
             const int newIndex = m_tabWidget2->addTab(widget, title);
             m_tabWidget2->setCurrentIndex(newIndex);
-            m_activePane = m_tabWidget2;
+            setActivePane(m_tabWidget2);
         }
     } else if (!visiblePanes().contains(m_activePane)) {
-        m_activePane = visiblePanes().first();
+        setActivePane(visiblePanes().first());
     }
 }
 
@@ -2834,20 +2883,20 @@ void MainWindow::restoreOpenTabs(const QSettings& settings) {
         if (!visiblePanes().contains(target)) {
             target = visiblePanes().first();
         }
-        m_activePane = target;
+        setActivePane(target);
         onConnectSession(Session::fromJson(sessionObject));
         restored.append({target, entry.value("active").toBool(false) ? target->currentIndex() : -1});
     }
 
     for (const auto& item : restored) {
         if (item.second >= 0) {
-            m_activePane = item.first;
+            setActivePane(item.first);
             item.first->setCurrentIndex(item.second);
             break;
         }
     }
     if (restored.isEmpty()) {
-        m_activePane = visiblePanes().first();
+        setActivePane(visiblePanes().first());
     }
 
     // Restoring an empty workspace removes the last tab after setupUi() has
@@ -2861,11 +2910,16 @@ void MainWindow::toggleSplitView() {
 }
 
 void MainWindow::toggleGridView() {
-    setPaneLayout(2);
+    if (hasDockedSessions()) {
+        setPaneLayout(2);
+    }
 }
 
 void MainWindow::moveTabToOtherPane() {
     QTabWidget* from = activePane();
+    if (!from || from->currentIndex() < 0) {
+        return;
+    }
     QTabWidget* to = otherPane(from);
     if (!visiblePanes().contains(to)) {
         setPaneLayout(1, true);
@@ -2880,7 +2934,7 @@ void MainWindow::moveTabToOtherPane() {
     from->removeTab(idx);
     int newIdx = to->addTab(w, title);
     to->setCurrentIndex(newIdx);
-    m_activePane = to;
+    setActivePane(to);
 }
 
 void MainWindow::detachCurrentTab() {
@@ -2916,11 +2970,13 @@ void MainWindow::detachCurrentTab() {
         content->setParent(target);
         const int newIndex = target->addTab(content, title);
         target->setCurrentIndex(newIndex);
-        m_activePane = target;
+        setActivePane(target);
         content->show();
+        updateWelcomeScreen();
     };
     window->show();
     tab->show();
+    updateWelcomeScreen();
 }
 
 void MainWindow::onCopy() {
@@ -3107,7 +3163,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         auto* widget = qobject_cast<QWidget*>(watched);
         for (auto* pane : visiblePanes()) {
             if ((widget != nullptr) && (pane == widget || pane->isAncestorOf(widget))) {
-                m_activePane = pane;
+                setActivePane(pane);
                 updateSessionContext();
                 break;
             }
@@ -3117,8 +3173,9 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         auto* widget = qobject_cast<QWidget*>(watched);
         for (QTabWidget* pane : visiblePanes()) {
             QWidget* current = pane->currentWidget();
-            if ((current != nullptr) && (widget != nullptr) && (current == widget || current->isAncestorOf(widget)) &&
-                activePane() != pane) {
+            if (widget != nullptr && activePane() != pane &&
+                (widget == pane || widget == pane->tabBar() ||
+                 (current != nullptr && (current == widget || current->isAncestorOf(widget))))) {
                 onCurrentTabChanged(pane, pane->currentIndex());
                 break;
             }
@@ -3430,7 +3487,7 @@ void MainWindow::onGlobalSearch() {
             if (found) {
                 activatePanelGroup(panelGroupForPane(pane));
                 pane->setCurrentIndex(idx);
-                m_activePane = pane;
+                setActivePane(pane);
                 statusLabel->setText(tr("Match found in session: %1").arg(pane->tabText(idx)));
                 return;
             }
@@ -3462,6 +3519,7 @@ QTabWidget* MainWindow::createTerminalPane() {
 }
 
 void MainWindow::refreshPanes() {
+    setActivePane(m_activePane);
     QTimer::singleShot(0, this, [this] {
         for (auto* pane : visiblePanes()) {
             pane->update();
@@ -3484,6 +3542,9 @@ void MainWindow::splitPaneVertically() {
 }
 
 void MainWindow::splitActivePane(Qt::Orientation orientation) {
+    if (!hasDockedSessions()) {
+        return;
+    }
     auto* from = activePane();
     auto* parent = qobject_cast<QSplitter*>(from->parentWidget());
     if (parent == nullptr) {
@@ -3546,7 +3607,7 @@ void MainWindow::splitActivePane(Qt::Orientation orientation) {
         to->setCurrentIndex(to->addTab(tab, icon, title));
         to->setTabToolTip(0, tooltip);
     }
-    m_activePane = to;
+    setActivePane(to);
     m_paneLayoutMode = 3;
     refreshPanes();
 }
@@ -3595,7 +3656,7 @@ void MainWindow::closePane() {
         grand->setSizes(sizes);
         parent = grand;
     }
-    m_activePane = target;
+    setActivePane(target);
     m_paneLayoutMode = 3;
     refreshPanes();
 }
@@ -3712,7 +3773,7 @@ bool MainWindow::restorePaneTree(const QJsonObject& tree) {
     m_tabGrid->addWidget(m_paneRoot, 0, 0);
     m_paneRoot->show();
     m_paneLayoutMode = 3;
-    m_activePane = visiblePanes().first();
+    setActivePane(visiblePanes().first());
     refreshPanes();
     return true;
 }
@@ -3864,7 +3925,12 @@ void MainWindow::managePanelGroups() {
     row->addWidget(rename);
     row->addWidget(remove);
     layout->addLayout(row);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto* exportGroups = buttons->addButton(tr("Export groups…"), QDialogButtonBox::ActionRole);
+    exportGroups->setObjectName("exportPanelGroups");
+    exportGroups->setEnabled(!groups.isEmpty());
     auto persist = [&] {
+        exportGroups->setEnabled(!groups.isEmpty());
         settings.setValue("panels/groups", QJsonDocument(groups).toJson(QJsonDocument::Compact));
         rebuildPanelGroupsMenu();
     };
@@ -3951,7 +4017,18 @@ void MainWindow::managePanelGroups() {
         delete list->takeItem(list->currentRow());
         persist();
     });
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(exportGroups, &QPushButton::clicked, &dialog, [&] {
+        const QString path = QFileDialog::getSaveFileName(
+            &dialog, tr("Export panel groups"), QStringLiteral("panel-groups.json"), tr("JSON files (*.json)"));
+        if (path.isEmpty()) {
+            return;
+        }
+        const QByteArray data = QJsonDocument(QJsonObject{{"version", 1}, {"panelGroups", groups}}).toJson();
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+            QMessageBox::warning(&dialog, tr("Export panel groups"), file.errorString());
+        }
+    });
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     dialog.exec();
@@ -4005,7 +4082,7 @@ void MainWindow::arrangeGrid() {
                 pane->addTab(tab.widget, tab.icon, tab.title);
                 pane->setTabToolTip(0, tab.tooltip);
                 if (tab.widget == selected) {
-                    m_activePane = pane;
+                    setActivePane(pane);
                 }
             }
             pane->show();
@@ -4020,7 +4097,7 @@ void MainWindow::arrangeGrid() {
     }
     m_paneLayoutMode = 2;
     if (selected == nullptr) {
-        m_activePane = m_panes.first();
+        setActivePane(m_panes.first());
     }
     updateWelcomeScreen();
     refreshPanes();
@@ -4073,7 +4150,7 @@ bool MainWindow::moveTabToPane(QWidget* tab, QTabWidget* source, QTabWidget* tar
     if (m_currentPanelGroup >= 0) {
         tab->setProperty("panelGroupId", m_panelGroups[m_currentPanelGroup].id);
     }
-    m_activePane = target;
+    setActivePane(target);
     onCurrentTabChanged(target, target->currentIndex());
     if (auto* terminal = qobject_cast<TerminalTab*>(tab)) {
         if (auto* display = terminal->getTerminalWidget()) {
@@ -4089,7 +4166,7 @@ void MainWindow::restoreSinglePane() {
     QWidget* selected = activePane()->currentWidget();
     reattachDetachedTabs(m_panelGroups[m_currentPanelGroup].id);
     setPaneLayout(0);
-    m_activePane = m_tabWidget;
+    setActivePane(m_tabWidget);
     if ((selected != nullptr) && m_tabWidget->indexOf(selected) >= 0) {
         m_tabWidget->setCurrentWidget(selected);
     }
@@ -4209,7 +4286,7 @@ void MainWindow::activatePanelGroup(int index, bool stopSynchronization) {
     m_tabWidget2 = m_panes.value(1);
     m_tabWidget3 = m_panes.value(2);
     m_tabWidget4 = m_panes.value(3);
-    m_activePane = group.activePane;
+    setActivePane(group.activePane);
     m_paneLayoutMode = group.layoutMode;
     m_tabGrid->addWidget(m_paneRoot, 0, 0);
     refreshPanelGroupBar();
@@ -4248,7 +4325,7 @@ void MainWindow::addPanelGroup(const QString& name, const QString& savedName, bo
     }
     m_paneRoot->addWidget(m_tabWidget);
     m_tabWidget->show();
-    m_activePane = m_tabWidget;
+    setActivePane(m_tabWidget);
     m_paneLayoutMode = 0;
     {
         const QSignalBlocker blocker(m_panelGroupTabs);
@@ -4287,7 +4364,7 @@ void MainWindow::restoreWorkspaceTabs(const QJsonObject& definition) {
         if (pane < 0 || pane >= m_panes.size() || profile.isEmpty()) {
             continue;
         }
-        m_activePane = m_panes[pane];
+        setActivePane(m_panes[pane]);
         onConnectSession(Session::fromJson(profile));
         if (entry.value("active").toBool()) {
             focused = m_activePane;
@@ -4295,7 +4372,7 @@ void MainWindow::restoreWorkspaceTabs(const QJsonObject& definition) {
         }
     }
     if (focused != nullptr) {
-        m_activePane = focused;
+        setActivePane(focused);
         focused->setCurrentIndex(focusedIndex);
     }
     capturePanelGroup();
@@ -4460,7 +4537,7 @@ void MainWindow::closePanelGroup(int index) {
     m_tabGrid->removeWidget(m_paneRoot);
     delete m_paneRoot;
     m_paneRoot = nullptr;
-    m_activePane = nullptr;
+    setActivePane(nullptr);
     m_panelGroups.removeAt(index);
     m_currentPanelGroup = -1;
     {
@@ -4487,6 +4564,10 @@ void MainWindow::saveActivePanelGroup() {
     }
     QSettings settings;
     auto groups = QJsonDocument::fromJson(settings.value("panels/groups").toByteArray()).object();
+    if (group.savedName != group.name && groups.contains(group.name)) {
+        QMessageBox::information(this, tr("Panel groups"), tr("A saved group with this name already exists."));
+        return;
+    }
     groups[group.name] = workspace();
     group.savedName = group.name;
     settings.setValue("panels/groups", QJsonDocument(groups).toJson(QJsonDocument::Compact));
@@ -4507,6 +4588,12 @@ void MainWindow::renameActivePanelGroup() {
     QSettings settings;
     auto groups = QJsonDocument::fromJson(settings.value("panels/groups").toByteArray()).object();
     auto& group = m_panelGroups[m_currentPanelGroup];
+    for (const auto& other : std::as_const(m_panelGroups)) {
+        if (&other != &group && !other.isDefault && other.name == name) {
+            QMessageBox::information(this, tr("Panel groups"), tr("An open group with this name already exists."));
+            return;
+        }
+    }
     if (name != group.savedName && groups.contains(name)) {
         QMessageBox::information(this, tr("Panel groups"), tr("A saved group with this name already exists."));
         return;
@@ -4556,20 +4643,33 @@ void MainWindow::createPanelGroup() {
         }
     }
     layout->addWidget(list);
+    explanation->setVisible(!candidates.isEmpty());
+    list->setVisible(!candidates.isEmpty());
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Save)->setObjectName("createPanelGroupSave");
+    auto* save = buttons->button(QDialogButtonBox::Save);
+    save->setObjectName("createPanelGroupSave");
+    save->setVisible(!candidates.isEmpty());
+    auto* createEmpty = buttons->addButton(tr("Create empty group"), QDialogButtonBox::ActionRole);
+    createEmpty->setObjectName("createEmptyPanelGroup");
+    if (candidates.isEmpty()) {
+        dialog.resize(420, 0);
+        createEmpty->setDefault(true);
+    }
     layout->addWidget(buttons);
     auto update = [=] {
         int selected = 0;
         for (int i = 0; i < list->count(); ++i) {
             selected += list->item(i)->checkState() == Qt::Checked;
         }
-        buttons->button(QDialogButtonBox::Save)->setEnabled(selected > 0 && !name->text().trimmed().isEmpty());
+        const bool hasName = !name->text().trimmed().isEmpty();
+        save->setEnabled(selected > 0 && hasName);
+        createEmpty->setEnabled(hasName);
     };
     connect(name, &QLineEdit::textChanged, &dialog, update);
     connect(list, &QListWidget::itemChanged, &dialog, [update] { update(); });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+    bool emptyGroup = false;
+    const auto accept = [&](bool empty) {
         const QString key = name->text().trimmed();
         for (const auto& group : m_panelGroups) {
             if (!group.isDefault && group.name == key) {
@@ -4579,15 +4679,28 @@ void MainWindow::createPanelGroup() {
             }
         }
         const auto saved = QJsonDocument::fromJson(QSettings().value("panels/groups").toByteArray()).object();
-        if (saved.contains(key) &&
-            localizedQuestion(&dialog, tr("Panel groups"), tr("Replace the saved group %1?").arg(key),
-                              QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
-            return;
+        if (saved.contains(key)) {
+            if (empty) {
+                QMessageBox::information(&dialog, tr("Panel groups"),
+                                         tr("A saved group with this name already exists."));
+                return;
+            }
+            if (localizedQuestion(&dialog, tr("Panel groups"), tr("Replace the saved group %1?").arg(key),
+                                  QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+                return;
+            }
         }
+        emptyGroup = empty;
         dialog.accept();
-    });
+    };
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] { accept(false); });
+    connect(createEmpty, &QPushButton::clicked, &dialog, [&] { accept(true); });
     update();
     if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (emptyGroup) {
+        addPanelGroup(name->text().trimmed());
         return;
     }
     QList<Selection> selected;
@@ -4650,7 +4763,7 @@ void MainWindow::createPanelGroup() {
         for (auto* pane : m_panes) {
             if (pane->indexOf(focused) >= 0) {
                 pane->setCurrentWidget(focused);
-                m_activePane = pane;
+                setActivePane(pane);
                 break;
             }
         }

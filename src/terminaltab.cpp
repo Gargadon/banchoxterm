@@ -735,7 +735,32 @@ void TerminalTab::setupSshTerminal() {
         m_isActive = false;
         emit titleChanged(tr("[Closed] %1").arg(m_session.name));
         showStoppedPrompt();
-        maybeScheduleReconnect();
+        m_sshAttemptPending = false;
+    });
+    connect(m_connection, &SshConnection::connectionSuccess, this, [this] { m_sshAttemptPending = false; });
+    connect(m_connection, &SshConnection::retryableConnectionFailure, this, [this] {
+        if (m_closing || m_sshAttempts >= m_session.sshConnectionAttempts) {
+            return;
+        }
+        const int failedAttempt = m_sshAttempts;
+        QTimer::singleShot(3000, this, [this, failedAttempt] {
+            if (m_sshAttempts == failedAttempt) {
+                attemptSshConnection(Keyring::lookupPassword(m_session.id));
+            }
+        });
+    });
+    connect(m_connection, &SshConnection::passwordRequired, this, [this](const QString& prompt) {
+        if (m_closing || m_sshAttempts >= m_session.sshConnectionAttempts) {
+            return;
+        }
+        auto* dialog = new QInputDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(tr("SSH Password Required"));
+        dialog->setLabelText(prompt);
+        dialog->setTextEchoMode(QLineEdit::Password);
+        connect(dialog, &QInputDialog::textValueSelected, this,
+                [this](const QString& password) { attemptSshConnection(password); });
+        dialog->open();
     });
     connect(m_connection, &SshConnection::tunnelStatus, this, [this](const QString& message, bool active) {
         const QByteArray prefix = active ? QByteArrayLiteral("\r\n[Info: ") : QByteArrayLiteral("\r\n[Warning: ");
@@ -745,6 +770,33 @@ void TerminalTab::setupSshTerminal() {
         QMetaObject::invokeMethod(m_connection, "setX11Forwarding", Qt::QueuedConnection, Q_ARG(bool, true));
     }
     applySshOptions();
+}
+
+void TerminalTab::startSshConnection() {
+    if (m_connection && m_sshAttempts == 0) {
+        attemptSshConnection(Keyring::lookupPassword(m_session.id));
+    }
+}
+
+void TerminalTab::attemptSshConnection(const QString& password) {
+    if (m_closing || m_sshAttemptPending || m_sshAttempts >= m_session.sshConnectionAttempts) {
+        return;
+    }
+    ++m_sshAttempts;
+    m_stopPromptShown = false;
+    m_sshAttemptPending = true;
+    m_isActive = true;
+    emit titleChanged(m_session.name);
+    const Session session = m_session;
+    auto* connection = m_connection;
+    QMetaObject::invokeMethod(
+        connection,
+        [connection, session, password] {
+            connection->connectToHost(session.host, session.port, session.user, session.keyPath, password,
+                                      session.tunnels, session.jumpHost, session.jumpPort, session.jumpUser,
+                                      session.jumpKeyPath, session.id);
+        },
+        Qt::QueuedConnection);
 }
 
 void TerminalTab::onSendData(const char* data, int size) {

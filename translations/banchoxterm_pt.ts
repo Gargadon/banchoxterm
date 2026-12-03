@@ -172,6 +172,18 @@
 <context>
     <name>MainWindow</name>
     <message>
+        <source>Export panel groups</source>
+        <translation>Exportar grupos de abas</translation>
+    </message>
+    <message>
+        <source>Export groups…</source>
+        <translation>Exportar grupos…</translation>
+    </message>
+    <message>
+        <source>Create empty group</source>
+        <translation>Criar grupo vazio</translation>
+    </message>
+    <message>
         <source>Terminal bell: %1</source>
         <translation>Alerta do terminal: %1</translation>
     </message>
@@ -1653,6 +1665,30 @@ Deseja continuar?</translation>
 </context>
 <context>
     <name>SessionDialog</name>
+    <message>
+        <source>SSH connection attempts:</source>
+        <translation>Tentativas de conexão SSH:</translation>
+    </message>
+    <message>
+        <source>Maximum SSH connection attempts, including the first attempt.</source>
+        <translation>Número máximo de tentativas de conexão SSH, incluindo a primeira.</translation>
+    </message>
+    <message>
+        <source>Group path:</source>
+        <translation>Caminho do grupo:</translation>
+    </message>
+    <message>
+        <source>New group</source>
+        <translation>Novo grupo</translation>
+    </message>
+    <message>
+        <source>Choose session group</source>
+        <translation>Escolher grupo de sessões</translation>
+    </message>
+    <message>
+        <source>Choose group…</source>
+        <translation>Escolher grupo…</translation>
+    </message>
     <message><source>Manual bastion configuration</source><translation>Configuração manual do bastião</translation></message>
     <message><source>Use saved SSH session:</source><translation>Usar sessão SSH salva:</translation></message>
     <message><source>Unavailable bastion session</source><translation>Sessão do bastião indisponível</translation></message>
@@ -3944,6 +3980,10 @@ Tem certeza de que deseja continuar conectando e lembrar desta chave?</translati
 </context>
 <context>
     <name>TerminalTab</name>
+    <message>
+        <source>SSH Password Required</source>
+        <translation>Senha SSH necessária</translation>
+    </message>
     <message>
         <source>Terminal bell</source>
         <translation>Alerta do terminal</translation>

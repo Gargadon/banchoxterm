@@ -717,15 +717,12 @@ void SftpSidebar::setConnection(SshConnection* connection) {
         return;
     }
 
-    stopParallelTransfers();
-    detachConnection();
-    detachFtp();
+    stopSession();
     m_connection = connection;
     if (!m_connection) {
         return;
     }
 
-    connect(this, &SftpSidebar::requestConnect, m_connection, &SshConnection::connectToHost);
     connect(this, &SftpSidebar::requestList, m_connection, &SshConnection::listDirectory);
     connect(this, &SftpSidebar::requestNavigate, m_connection, &SshConnection::navigateDirectory);
     connect(this, &SftpSidebar::requestDownload, m_connection, &SshConnection::downloadFile);
@@ -748,6 +745,11 @@ void SftpSidebar::setConnection(SshConnection* connection) {
             onConnectionFailed(error);
         }
     });
+    connect(m_connection, &SshConnection::shellClosed, this, [this, connection] {
+        if (m_connection == connection) {
+            resetBrowser();
+        }
+    });
     connect(m_connection, &SshConnection::directoryListed, this,
             [this, connection](const QString& path, const QList<SftpFile>& files) {
                 if (m_connection == connection) {
@@ -761,7 +763,6 @@ void SftpSidebar::setConnection(SshConnection* connection) {
             onFileTransferred(localPath);
         }
     });
-    connect(m_connection, &SshConnection::passwordRequired, this, &SftpSidebar::onPasswordRequired);
     connect(m_connection, &SshConnection::remoteStatsUpdated, this, &SftpSidebar::remoteStatsUpdated);
     connect(m_connection, &SshConnection::tunnelStateChanged, this, &SftpSidebar::onTunnelStateChanged);
 }
@@ -848,7 +849,7 @@ void SftpSidebar::detachFtp() {
     m_ftpThread = nullptr;
 }
 
-void SftpSidebar::startSession(const Session& session) {
+void SftpSidebar::startSession(const Session& session, bool connecting) {
     if (hasPendingFileOperations() && m_currentSession.id == session.id) {
         return;
     }
@@ -892,23 +893,31 @@ void SftpSidebar::startSession(const Session& session) {
         return;
     }
 
+    if (!connecting) {
+        resetBrowser();
+        return;
+    }
     m_statusLabel->setMessage(
         session.jumpHost.trimmed().isEmpty()
             ? tr("Connecting to %1...").arg(session.host)
             : tr("Connecting to %1 via bastion %2...").arg(session.host, session.jumpHost.trimmed()));
-
-    QString password = Keyring::lookupPassword(session.id);
-    emit requestConnect(session.host, session.port, session.user, session.keyPath, password, session.tunnels,
-                        session.jumpHost, session.jumpPort, session.jumpUser, session.jumpKeyPath, session.id);
 }
 
 void SftpSidebar::stopSession() {
+    detachConnection();
+    detachFtp();
+    resetBrowser();
+}
+
+void SftpSidebar::resetBrowser() {
     stopParallelTransfers();
+    m_editQueue.clear();
+    m_editUploadPending = false;
+    m_pendingEditRemotePath.clear();
+    m_pendingEditLocalPath.clear();
     m_deleteActive = false;
     m_deleteQueue.clear();
     m_isConnected = false;
-    detachConnection();
-    detachFtp();
     m_treeWidget->clear();
     m_currentRemoteFiles.clear();
     m_tunnelStates.clear();
@@ -974,8 +983,13 @@ void SftpSidebar::onConnectionFailed(const QString& error) {
     m_isConnected = false;
     const QString protocol = m_ftp ? QStringLiteral("FTP") : QStringLiteral("SFTP");
     emit diagnosticMessage(QStringLiteral("[%1 connection error] ").arg(protocol) + error);
+    if (m_connection) {
+        // The terminal can retry using the same connection object.
+        resetBrowser();
+    } else {
+        stopSession();
+    }
     m_statusLabel->setMessage(tr("Failed: %1").arg(error));
-    stopSession();
 }
 
 void SftpSidebar::onTunnelStateChanged(int index, bool active) {
@@ -1353,20 +1367,6 @@ void SftpSidebar::onOperationFinished(bool success, const QString& error) {
         const QString protocol = m_ftp ? QStringLiteral("FTP") : QStringLiteral("SFTP");
         emit diagnosticMessage(QStringLiteral("[%1 operation error] ").arg(protocol) + error);
         QMessageBox::critical(this, tr("%1 Error").arg(protocol), error);
-    }
-}
-
-void SftpSidebar::onPasswordRequired(const QString& prompt) {
-    bool ok;
-    QString password = QInputDialog::getText(this, tr("SSH Password Required"), prompt, QLineEdit::Password, "", &ok);
-    if (ok) {
-        m_statusLabel->setMessage(tr("Connecting with password..."));
-        emit requestConnect(m_currentSession.host, m_currentSession.port, m_currentSession.user,
-                            m_currentSession.keyPath, password, m_currentSession.tunnels, m_currentSession.jumpHost,
-                            m_currentSession.jumpPort, m_currentSession.jumpUser, m_currentSession.jumpKeyPath,
-                            m_currentSession.id);
-    } else {
-        stopSession();
     }
 }
 

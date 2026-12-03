@@ -21,6 +21,7 @@ class QComboBox;
 class QLabel;
 class QAction;
 class QMenu;
+class QDialog;
 class QSettings;
 class QToolBar;
 class SessionsSidebar;
@@ -89,6 +90,7 @@ private:
     void rebuildMacrosRibbon();
     TerminalTab* currentTerminalTab() const;
     QTabWidget* activePane() const;
+    void setActivePane(QTabWidget* pane);
     QTabWidget* otherPane(QTabWidget* pane) const;
     QList<QTabWidget*> allPanes() const;
     QList<QTabWidget*> allOpenPanes() const;
@@ -119,6 +121,7 @@ private:
     void restoreOpenTabs(const QSettings& settings);
     void updateSessionContext();
     void updateWelcomeScreen();
+    bool hasDockedSessions() const;
     void reattachDetachedTabs(const QString& groupId = QString());
     void setRibbonExpanded(bool expanded);
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -158,6 +161,7 @@ private:
     QGridLayout* m_tabGrid = nullptr;
     QSplitter* m_paneRoot = nullptr;
     QList<QTabWidget*> m_panes;
+    QList<QAction*> m_splitActions;
     QAction* m_syncAction = nullptr;
     QPointer<QTabWidget> m_tabDropTarget;
     QList<QPointer<TerminalTab>> m_syncTargets;
@@ -167,6 +171,7 @@ private:
     QTabWidget* m_tabWidget3 = nullptr;
     QTabWidget* m_tabWidget4 = nullptr;
     QTabWidget* m_activePane = nullptr;
+    QPointer<QDialog> m_sensitiveInputDialog;
     QWidget* m_welcomeWidget = nullptr;
     QTabWidget* m_ribbonTabs = nullptr;
     QToolBar* m_ribbonToolBar = nullptr;

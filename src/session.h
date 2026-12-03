@@ -50,6 +50,9 @@ struct Session {
     QString jumpSessionId;
     bool x11Forwarding = false;
     bool autoReconnect = false;
+    static constexpr int DefaultSshConnectionAttempts = 3;
+    static constexpr int MaxSshConnectionAttempts = 10;
+    int sshConnectionAttempts = DefaultSshConnectionAttempts;
     bool readOnly = false;
 
     // Local

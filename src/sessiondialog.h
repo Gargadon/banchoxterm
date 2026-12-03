@@ -30,6 +30,7 @@ private:
 
     QLineEdit* m_nameEdit;
     QLineEdit* m_groupEdit;
+    void chooseSessionGroup();
     QPlainTextEdit* m_tagsEdit;
     QPlainTextEdit* m_notesEdit;
     QCheckBox* m_saveSessionCheck;
@@ -69,6 +70,7 @@ private:
     QCheckBox* m_savePasswordCheck;
     QCheckBox* m_x11ForwardCheck = nullptr;
     QCheckBox* m_autoReconnectCheck = nullptr;
+    QSpinBox* m_sshAttemptsSpin = nullptr;
     QCheckBox* m_readOnlyCheck = nullptr;
     QLineEdit* m_keyEdit;
     QLineEdit* m_jumpHostEdit = nullptr;

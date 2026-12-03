@@ -305,12 +305,14 @@ use an installed X server such as Xming or X410.
 
 ### Requirements
 
-CI builds use Qt 6.12.0 on Linux and Windows (x64 and ARM64), pinned by
-`BANCHO_QT_VERSION` in `.github/workflows/ci.yml`.
+Building BanchoXterm from source requires **Qt 6.12.0 or newer** on both Linux
+and Windows. CI builds use Qt 6.12.0, pinned by `BANCHO_QT_VERSION` in
+`.github/workflows/ci.yml`.
 
 - CMake 3.16+
 - C++17 compiler (GCC, Clang, or MSVC)
-- Qt 6.12.0+ (Core, Widgets, Gui, Network, Test, LinguistTools)
+- Qt development modules: Core, Widgets, Gui, Network, SerialPort, Test and
+  LinguistTools. Windows builds also require AxContainer.
 - [libssh2](https://www.libssh2.org) — fetched automatically by CMake (FetchContent)
 - Linux RDP: [FreeRDP](https://www.freerdp.com/) 3 and WinPR 3 are required
   for compilation and at runtime. Install `freerdp3-dev`, `libwinpr3-dev`,
@@ -326,9 +328,10 @@ CI builds use Qt 6.12.0 on Linux and Windows (x64 and ARM64), pinned by
   `kwallet-query` when the Secret Service command is unavailable.
 - Optional ZMODEM sender: `lrzsz` (`sz`) for serial file transfers.
 
-> QTermWidget is compiled directly from the vendored `third_party/qtermwidget`
-> submodule on every platform (same fork, same emulator code on Linux and
-> Windows), instead of relying on a distro/system package.
+> CMake builds and statically links the `third_party/qtermwidget` fork on
+> every platform. The Linux SSH terminal uses the fork's
+> `startExternal()` and `feedData()` APIs, and the build has no option to
+> substitute the distribution's QTermWidget package.
 
 All changes to QTermWidget itself must be committed and published in
 [Gargadon/qtermwidget](https://github.com/Gargadon/qtermwidget). Update this
@@ -337,6 +340,11 @@ source patches or generate modified QTermWidget sources during the application
 build. Application-specific integration and tests remain in BanchoXterm.
 
 ### Linux
+
+Use the Qt development packages below if your distribution provides Qt 6.12.0
+or newer. If it ships an older Qt version, install a compatible Qt SDK
+separately and pass its installation prefix to CMake with
+`-DCMAKE_PREFIX_PATH=/path/to/qt-sdk`.
 
 Saving and retrieving passwords requires a running Secret Service provider in
 the user's desktop session. Use the desktop's existing provider, or install
@@ -366,6 +374,17 @@ cmake --build build
 ./build/banchoxterm
 ```
 
+#### AppImage
+
+GitHub Actions builds `BanchoXterm-linux-amd64.AppImage` and
+`BanchoXterm-linux-aarch64.AppImage` on native Ubuntu 24.04 runners. To build
+both packages on demand, select **Actions → CI → Run workflow** and download
+the two AppImage artifacts from the completed run. Builds triggered by a
+`v*` tag also attach both packages to the GitHub release.
+
+After downloading and extracting the artifact ZIP, make the AppImage executable
+with `chmod +x BanchoXterm-linux-*.AppImage` and run it.
+
 ### Windows (MSVC)
 
 Windows builds bundle the official Microsoft ConPTY runtime and OpenConsole
@@ -374,9 +393,9 @@ when the Windows system console host lacks support. Keep `conpty.dll`,
 `OpenConsole.exe`, and `conpty-LICENSE.txt` beside `banchoxterm.exe` when
 distributing a Windows build.
 
-Build with the MSVC toolchain (Visual Studio 2017+ or Build Tools) and a Qt 6
-build configured for MSVC (e.g. `msvc2022_64` from the online installer). From
-a **Developer Command Prompt**:
+Build with the MSVC toolchain (Visual Studio 2017+ or Build Tools) and a
+Qt 6.12.0 or newer SDK configured for MSVC (e.g. `msvc2022_64` from the online
+installer). From a **Developer Command Prompt**:
 
 ```bat
 set PATH=C:\Qt\6.x.x\msvc2022_64\bin;%PATH%

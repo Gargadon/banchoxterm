@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPointer>
 #include <QTabBar>
 #include <QTabWidget>
@@ -97,5 +98,40 @@ public:
     explicit TerminalPane(QWidget* parent) : QTabWidget(parent) {
         setTabBar(new PaneTabBar(this));
         setAcceptDrops(true);
+        m_outline->setObjectName("activePaneOutline");
+        m_outline->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_outline->hide();
     }
+
+    void setActiveOutline(bool active) {
+        if (active) {
+            m_outline->setGeometry(rect());
+            m_outline->raise();
+        }
+        m_outline->setVisible(active);
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QTabWidget::resizeEvent(event);
+        m_outline->setGeometry(rect());
+    }
+
+private:
+    class Outline : public QWidget {
+    public:
+        using QWidget::QWidget;
+
+    protected:
+        void paintEvent(QPaintEvent*) override {
+            QPainter painter(this);
+            // The inner line maintains contrast against custom terminal backgrounds.
+            painter.setPen(palette().color(QPalette::HighlightedText));
+            painter.drawRect(rect().adjusted(2, 2, -3, -3));
+            painter.setPen(QPen(palette().color(QPalette::Highlight), 2));
+            painter.drawRect(rect().adjusted(1, 1, -1, -1));
+        }
+    };
+
+    Outline* m_outline = new Outline(this);
 };
