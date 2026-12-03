@@ -84,7 +84,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install -y meson libwayland-dev plasma-wayland-protocols \
-            libx11-dev libxfixes-dev libxcb-keysyms1-dev libxcb-res0-dev libxcb-icccm4-dev
+            libx11-dev libxfixes-dev libxcb-keysyms1-dev libxcb-res0-dev libxcb-icccm4-dev libxcb-xfixes0-dev
           work="$RUNNER_TEMP/bancho-kde-sources"
           prefix="$RUNNER_TEMP/bancho-kf6"
           mkdir -p "$work"
