@@ -3007,16 +3007,21 @@ private slots:
         QByteArray sent;
         connect(terminal, &QTermWidget::sendData, &host,
                 [&sent](const char* data, int size) { sent.append(data, size); });
-        for (auto key : {Qt::Key_Tab, Qt::Key_Backtab}) {
+        // Local and SSH tabs use the "linux" bindings, not the default ones.
+        QVERIFY(QTermWidget::availableKeyBindings().contains(QStringLiteral("linux")));
+        for (const auto& bindings : {QStringLiteral("default"), QStringLiteral("linux")}) {
+            terminal->setKeyBindings(bindings);
+            for (auto key : {Qt::Key_Tab, Qt::Key_Backtab}) {
+                sent.clear();
+                QTest::keyClick(display, key, Qt::ShiftModifier);
+                QCOMPARE(sent, QByteArray("\x1b[Z"));
+                QVERIFY(display->hasFocus());
+            }
             sent.clear();
-            QTest::keyClick(display, key, Qt::ShiftModifier);
-            QCOMPARE(sent, QByteArray("\x1b[Z"));
+            QTest::keyClick(display, Qt::Key_Tab);
+            QCOMPARE(sent, QByteArray("\t"));
             QVERIFY(display->hasFocus());
         }
-        sent.clear();
-        QTest::keyClick(display, Qt::Key_Tab);
-        QCOMPARE(sent, QByteArray("\t"));
-        QVERIFY(display->hasFocus());
     }
 
     void testTerminalUnicodeFileDrop() {
