@@ -305,9 +305,11 @@ bool SshConnection::waitSocket(int timeoutMs) {
 int SshConnection::retry(const std::function<int()>& fn) {
     QElapsedTimer deadline;
     deadline.start();
+    const qint64 promptElapsedAtStart = m_promptElapsedMs;
     int rc = -1;
     while (!interrupted() && !m_transportFailed && (rc = fn()) == LIBSSH2_ERROR_EAGAIN) {
-        if (deadline.elapsed() >= 15000) {
+        // Prompts can run inside fn(); typing time is not network time.
+        if (deadline.elapsed() - (m_promptElapsedMs - promptElapsedAtStart) >= 15000) {
             if (m_connected) {
                 handleShellClosed();
             }
@@ -501,7 +503,7 @@ bool SshConnection::promptKbdInteractive(const QString& name, const QString& ins
             const QString prompt = QString::fromUtf8(promptTexts[i]);
             bool okOne = false;
             QString answer = QInputDialog::getText(nullptr, tr("SSH Authentication"), header + prompt,
-                                                   echoFlags[i] ? QLineEdit::Password : QLineEdit::Normal, "", &okOne);
+                                                   echoFlags[i] ? QLineEdit::Normal : QLineEdit::Password, "", &okOne);
             if (!okOne) {
                 answers.clear();
                 ok = false;
@@ -512,11 +514,14 @@ bool SshConnection::promptKbdInteractive(const QString& name, const QString& ins
         ok = true;
     };
 
+    QElapsedTimer promptTimer;
+    promptTimer.start();
     if (QThread::currentThread() == qApp->thread()) {
         doPrompt();
     } else {
         QMetaObject::invokeMethod(qApp, doPrompt, Qt::BlockingQueuedConnection);
     }
+    m_promptElapsedMs += promptTimer.elapsed();
     return ok;
 }
 
@@ -623,11 +628,16 @@ bool SshConnection::authenticateSession(const QString& user, const QString& keyP
 
     if (!authenticated) {
         emit diagnosticMessage(QStringLiteral("Trying SSH keyboard-interactive authentication"));
+        // In blocking mode libssh2 counts the time the user spends typing in
+        // the response callback against its API timeout, and gives up before
+        // reading the server's reply. Let retry() enforce the deadline instead.
+        libssh2_session_set_blocking(m_session, 0);
         rc = retry([this, &user] {
             return libssh2_userauth_keyboard_interactive_ex(m_session, user.toUtf8().constData(),
                                                             static_cast<unsigned int>(user.toUtf8().size()),
                                                             &SshConnection::kbdIntResponseCallback);
         });
+        libssh2_session_set_blocking(m_session, 1);
         authenticated = rc == 0;
         emit diagnosticMessage(authenticated ? QStringLiteral("SSH keyboard-interactive authentication succeeded")
                                              : QStringLiteral("SSH keyboard-interactive authentication failed"));
@@ -636,7 +646,7 @@ bool SshConnection::authenticateSession(const QString& user, const QString& keyP
     if (!authenticated && bastion) {
         QStringList answers;
         const QByteArray prompt = tr("Bastion password for %1@%2:").arg(user, m_host).toUtf8();
-        if (promptKbdInteractive(QString(), QString(), {prompt}, {true}, answers) && !answers.isEmpty()) {
+        if (promptKbdInteractive(QString(), QString(), {prompt}, {false}, answers) && !answers.isEmpty()) {
             const QByteArray passwordBytes = answers.first().toUtf8();
             rc = retry([this, &userBytes, &passwordBytes] {
                 return libssh2_userauth_password(m_session, userBytes.constData(), passwordBytes.constData());

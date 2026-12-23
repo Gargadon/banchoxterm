@@ -209,6 +209,8 @@ private:
     QSocketNotifier* m_writeNotifier = nullptr;
     std::atomic_bool m_connected{false};
     bool m_transportFailed = false;
+    // Total time spent waiting for the user to answer authentication prompts.
+    qint64 m_promptElapsedMs = 0;
     QElapsedTimer m_connectionTimer;
 
     // Per-session SSH options (set before connectToHost)
